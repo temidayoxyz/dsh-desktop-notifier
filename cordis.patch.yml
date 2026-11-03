@@ -1,0 +1,6 @@
+- insert:
+    - id: desktop-turn-notifier
+      name: 'dsh-desktop-notifier'
+      config:
+        enabled: true
+        cooldownMs: 2000

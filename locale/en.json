@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Desktop Turn Notifier",
+    "description": "Shows an OS desktop toast when a session completes a turn, with a short cooldown between notifications."
+  }
+}
