@@ -2,20 +2,32 @@ import { buildNotificationTexts, buildSpawnSpec, LastNotifyTracker, normalizeCon
 
 export const inject = ["subprocess", "sessions", "sessionTitle", "workingDirectory"];
 
+/** Hand the toast to the OS notifier. Returns true when spawn accepted the spec. */
 function notify(ctx, cfg, title, body) {
-  if (!cfg.enabled) return;
+  if (!cfg.enabled) return false;
   const spec = buildSpawnSpec({
     platform: process.platform,
     title,
     body,
-    cwd: ctx.workingDirectory?.defaultDirectory ?? process.cwd(),
+    cwd: resolveSpawnCwd(ctx),
     env: process.env,
   });
   try {
-    const handle = ctx.subprocess.spawn(spec);
+    const handle = ctx.subprocess?.spawn?.(spec);
+    if (!handle) return false;
     void (handle?.done?.catch?.(() => {}));
+    return true;
   } catch {
     // Notification failures (e.g., missing OS notifier) shouldn't block the turn.
+    return false;
+  }
+}
+
+function resolveSpawnCwd(ctx) {
+  try {
+    return ctx.workingDirectory?.defaultDirectory ?? process.cwd();
+  } catch {
+    return process.cwd();
   }
 }
 
@@ -30,8 +42,10 @@ export function apply(ctx, config) {
         if (!cfg.enabled) return;
         const now = Date.now();
         const agentId = payload?.agent?.id;
-        if (!agentId) return;
-        if (!tracker.shouldNotify(agentId, now, cfg.cooldownMs)) return;
+        if (agentId === undefined || agentId === null || agentId === "") return;
+        const key = String(agentId);
+        const turn = payload?.turn;
+        if (!tracker.check(key, turn, now, cfg.cooldownMs)) return;
         let session = null;
         try {
           session = ctx.sessions?.get?.(agentId);
@@ -45,7 +59,12 @@ export function apply(ctx, config) {
         } catch {}
         const cwd = session?.header?.cwd;
         const texts = buildNotificationTexts({ title, cwd });
-        notify(ctx, cfg, texts.title, texts.body);
+        // Only consume the cooldown/dedup slot when the OS notifier
+        // actually accepted the spawn; a failed spawn may retry on the
+        // next turn-stopping dispatch instead of being suppressed.
+        if (notify(ctx, cfg, texts.title, texts.body)) {
+          tracker.record(key, turn, now);
+        }
       } catch {
         // Never let notification failures interrupt the turn.
       }

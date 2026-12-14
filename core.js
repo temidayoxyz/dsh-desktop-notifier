@@ -9,12 +9,28 @@
 
 export const DEFAULTS = { enabled: true, cooldownMs: 2000 };
 
+/** Upper bound for cooldownMs; larger values are clamped, not rejected. */
+export const MAX_COOLDOWN_MS = 60_000;
+
 export const DEFAULT_TITLE = "Turn complete";
 export const DEFAULT_BODY = "A session completed a turn.";
 
-/** Merge user config over the defaults (baseline semantics). */
+/**
+ * Validate user config. Invalid cooldown values fall back to the default
+ * rather than silently disabling the cooldown (the old `Number(x) || 0`
+ * behaviour turned NaN/negative input into burst spam), and valid values
+ * are clamped to [0, MAX_COOLDOWN_MS].
+ */
 export function normalizeConfig(config) {
-  return { ...DEFAULTS, ...(config || {}) };
+  const enabled = config?.enabled === undefined ? DEFAULTS.enabled : Boolean(config.enabled);
+  let cooldownMs = DEFAULTS.cooldownMs;
+  if (config?.cooldownMs !== undefined) {
+    const value = Number(config.cooldownMs);
+    if (Number.isFinite(value)) {
+      cooldownMs = Math.min(MAX_COOLDOWN_MS, Math.max(0, Math.floor(value)));
+    }
+  }
+  return { enabled, cooldownMs };
 }
 
 /** Build the toast title/body shown to the user. */
@@ -76,22 +92,76 @@ export function buildSpawnSpec({ platform, title, body, cwd, env = {} }) {
   };
 }
 
+function normalizeTurn(turn) {
+  return typeof turn === "number" && Number.isFinite(turn) ? turn : null;
+}
+
 /**
- * Per-agent last-notification timestamps with a cooldown window.
- * `shouldNotify` mirrors the original behaviour: it records the attempt
- * time when it returns true.
+ * Per-agent notification ledger: last notified turn + timestamp.
+ *
+ * `agent/turn-stopping` is awaited before the turn boundary commits, and
+ * another listener steering the agent can make it fire again for the
+ * same turn — so dedup keys on (agent, turn), with the cooldown as a
+ * second guard for distinct turns arriving in a burst.
+ *
+ * Split into check()/record() so callers only consume the cooldown when
+ * a notification was actually handed to the OS. Entries are pruned by
+ * retention and by a hard size cap so the map cannot grow for the whole
+ * host lifetime.
  */
 export class LastNotifyTracker {
-  #last = new Map();
+  #entries = new Map();
+  #maxEntries;
+  #retentionMs;
 
-  shouldNotify(agentId, now, cooldownMs) {
-    const previous = this.#last.get(agentId) ?? 0;
-    if (now - previous < (Number(cooldownMs) || 0)) return false;
-    this.#last.set(agentId, now);
+  constructor({ maxEntries = 512, retentionMs = 600_000 } = {}) {
+    this.#maxEntries = Number.isFinite(maxEntries) && maxEntries > 0 ? Math.floor(maxEntries) : 512;
+    this.#retentionMs = Number.isFinite(retentionMs) && retentionMs >= 0 ? retentionMs : 600_000;
+  }
+
+  /** True when this (agent, turn) may notify now. Does not record. */
+  check(agentId, turn, now, cooldownMs) {
+    const entry = this.#entries.get(agentId);
+    if (!entry) return true;
+    const turnNumber = normalizeTurn(turn);
+    if (turnNumber !== null && entry.turn !== null && entry.turn === turnNumber) return false;
+    if (now - entry.at < cooldownMs) return false;
     return true;
   }
 
+  /** Remember a successful notification and prune stale/overflow entries. */
+  record(agentId, turn, now) {
+    this.#entries.set(agentId, { turn: normalizeTurn(turn), at: now });
+    this.#prune(now);
+  }
+
+  /** check + record in one step (kept for simple callers/tests). */
+  shouldNotify(agentId, now, cooldownMs, turn = null) {
+    if (!this.check(agentId, turn, now, cooldownMs)) return false;
+    this.record(agentId, turn, now);
+    return true;
+  }
+
+  forget(agentId) {
+    this.#entries.delete(agentId);
+  }
+
   clear() {
-    this.#last.clear();
+    this.#entries.clear();
+  }
+
+  get size() {
+    return this.#entries.size;
+  }
+
+  #prune(now) {
+    for (const [agentId, entry] of this.#entries) {
+      if (now - entry.at > this.#retentionMs) this.#entries.delete(agentId);
+    }
+    while (this.#entries.size > this.#maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
   }
 }

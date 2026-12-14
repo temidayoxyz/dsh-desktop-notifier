@@ -18,6 +18,25 @@ describe("normalizeConfig", () => {
     assert.deepEqual(normalizeConfig({ cooldownMs: 5000 }), { enabled: true, cooldownMs: 5000 });
     assert.deepEqual(normalizeConfig({ enabled: false }), { enabled: false, cooldownMs: 2000 });
   });
+
+  it("clamps cooldownMs into [0, 60000] and floors fractional values", () => {
+    assert.equal(normalizeConfig({ cooldownMs: -500 }).cooldownMs, 0);
+    assert.equal(normalizeConfig({ cooldownMs: 999_999 }).cooldownMs, 60_000);
+    assert.equal(normalizeConfig({ cooldownMs: 2500.9 }).cooldownMs, 2500);
+  });
+
+  it("falls back to the default cooldown for non-finite values instead of disabling it", () => {
+    // Regression: Number(x) || 0 turned invalid config into zero-cooldown spam.
+    assert.equal(normalizeConfig({ cooldownMs: "abc" }).cooldownMs, 2000);
+    assert.equal(normalizeConfig({ cooldownMs: Number.NaN }).cooldownMs, 2000);
+    assert.equal(normalizeConfig({ cooldownMs: Infinity }).cooldownMs, 2000);
+    assert.equal(normalizeConfig({ cooldownMs: "5000" }).cooldownMs, 5000);
+  });
+
+  it("coerces enabled explicitly", () => {
+    assert.equal(normalizeConfig({ enabled: 0 }).enabled, false);
+    assert.equal(normalizeConfig({ enabled: 1 }).enabled, true);
+  });
 });
 
 describe("buildNotificationTexts", () => {
@@ -101,5 +120,48 @@ describe("LastNotifyTracker", () => {
     const tracker = new LastNotifyTracker();
     assert.equal(tracker.shouldNotify("a", T0, 2000), true);
     assert.equal(tracker.shouldNotify("b", T0, 2000), true);
+  });
+
+  it("dedups the same turn even after the cooldown has elapsed", () => {
+    // turn-stopping can re-fire for one turn when another listener steers.
+    const tracker = new LastNotifyTracker();
+    assert.equal(tracker.check("a", 7, T0, 2000), true);
+    tracker.record("a", 7, T0);
+    assert.equal(tracker.check("a", 7, T0 + 60_000, 2000), false, "same turn");
+    assert.equal(tracker.check("a", 8, T0 + 60_000, 2000), true, "next turn");
+    assert.equal(tracker.check("a", 8, T0 + 1000, 2000), false, "still cooling down");
+  });
+
+  it("check() does not consume the slot; only record() does", () => {
+    const tracker = new LastNotifyTracker();
+    assert.equal(tracker.check("a", 1, T0, 2000), true);
+    assert.equal(tracker.check("a", 1, T0, 2000), true, "failed spawn may retry");
+    tracker.record("a", 1, T0);
+    assert.equal(tracker.check("a", 1, T0, 2000), false);
+  });
+
+  it("falls back to cooldown-only dedup when turn is absent", () => {
+    const tracker = new LastNotifyTracker();
+    tracker.record("a", undefined, T0);
+    assert.equal(tracker.check("a", undefined, T0 + 1000, 2000), false);
+    assert.equal(tracker.check("a", undefined, T0 + 2000, 2000), true);
+  });
+
+  it("forget() releases an agent immediately", () => {
+    const tracker = new LastNotifyTracker();
+    tracker.record("a", 3, T0);
+    tracker.forget("a");
+    assert.equal(tracker.check("a", 3, T0, 2000), true);
+  });
+
+  it("bounds memory: retention pruning and maxEntries eviction", () => {
+    const tracker = new LastNotifyTracker({ maxEntries: 2, retentionMs: 10_000 });
+    tracker.record("a", 1, T0);
+    tracker.record("b", 1, T0);
+    tracker.record("c", 1, T0);
+    assert.equal(tracker.size, 2);
+    assert.equal(tracker.check("a", 2, T0, 0), true, "oldest evicted");
+    tracker.record("d", 1, T0 + 20_000);
+    assert.equal(tracker.check("b", 2, T0 + 20_000, 0), true, "stale entries pruned");
   });
 });
