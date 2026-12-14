@@ -37,6 +37,19 @@ describe("buildNotificationTexts", () => {
 });
 
 describe("buildSpawnSpec", () => {
+  it("uses contract-valid stdio modes on every platform", () => {
+    // SubprocessStdio: stdout/stderr must be "pipe" | "inherit" | collect —
+    // never "ignore" (that mode exists only for stdin).
+    for (const platform of ["win32", "darwin", "linux"]) {
+      const spec = buildSpawnSpec({ platform, title: "t", body: "b", cwd: "/w", env: {} });
+      assert.equal(spec.stdio.stdin, "ignore");
+      for (const stream of ["stdout", "stderr"]) {
+        const mode = spec.stdio[stream];
+        assert.ok(mode === "pipe" || mode === "inherit" || typeof mode?.maxBytes === "number", `${platform}.${stream}`);
+      }
+    }
+  });
+
   it("windows: encoded PowerShell command, toast text only in env", () => {
     const spec = buildSpawnSpec({
       platform: "win32",

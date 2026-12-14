@@ -30,7 +30,11 @@ export function buildNotificationTexts({ title, cwd } = {}) {
  * environment variables so quotes in titles/paths never reach the script.
  */
 export function buildSpawnSpec({ platform, title, body, cwd, env = {} }) {
-  const stdio = { stdin: "ignore", stdout: "ignore", stderr: "ignore" };
+  // SubprocessStdio contract (verified via cordis_inspect): stdin accepts
+  // "ignore", but stdout/stderr are output modes ("pipe" | "inherit" |
+  // collect) — "ignore" is not valid there and can make spawn throw before
+  // a handle exists. Collect with a small cap bounds memory; we never read it.
+  const stdio = { stdin: "ignore", stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } };
   if (platform === "win32") {
     const script = [
       "Add-Type -AssemblyName System.Windows.Forms",
