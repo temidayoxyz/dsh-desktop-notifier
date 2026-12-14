@@ -4,3 +4,4 @@
       config:
         enabled: true
         cooldownMs: 2000
+        notifySubagentTurns: false

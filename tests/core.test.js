@@ -6,6 +6,7 @@ import {
   LastNotifyTracker,
   TITLE_MAX_LENGTH,
   appleScriptString,
+  isSubagentOrigin,
   buildNotificationTexts,
   buildSpawnSpec,
   normalizeConfig,
@@ -15,13 +16,19 @@ import {
 
 describe("normalizeConfig", () => {
   it("applies defaults when config is missing", () => {
-    assert.deepEqual(normalizeConfig(undefined), { enabled: true, cooldownMs: 2000 });
-    assert.deepEqual(normalizeConfig(null), { enabled: true, cooldownMs: 2000 });
+    assert.deepEqual(normalizeConfig(undefined), { enabled: true, cooldownMs: 2000, notifySubagentTurns: false });
+    assert.deepEqual(normalizeConfig(null), { enabled: true, cooldownMs: 2000, notifySubagentTurns: false });
   });
 
   it("overrides individual values", () => {
-    assert.deepEqual(normalizeConfig({ cooldownMs: 5000 }), { enabled: true, cooldownMs: 5000 });
-    assert.deepEqual(normalizeConfig({ enabled: false }), { enabled: false, cooldownMs: 2000 });
+    assert.deepEqual(normalizeConfig({ cooldownMs: 5000 }), { enabled: true, cooldownMs: 5000, notifySubagentTurns: false });
+    assert.deepEqual(normalizeConfig({ enabled: false }), { enabled: false, cooldownMs: 2000, notifySubagentTurns: false });
+  });
+
+  it("defaults notifySubagentTurns to false and coerces opt-in", () => {
+    assert.equal(normalizeConfig({}).notifySubagentTurns, false);
+    assert.equal(normalizeConfig({ notifySubagentTurns: true }).notifySubagentTurns, true);
+    assert.equal(normalizeConfig({ notifySubagentTurns: 1 }).notifySubagentTurns, true);
   });
 
   it("clamps cooldownMs into [0, 60000] and floors fractional values", () => {
@@ -41,6 +48,15 @@ describe("normalizeConfig", () => {
   it("coerces enabled explicitly", () => {
     assert.equal(normalizeConfig({ enabled: 0 }).enabled, false);
     assert.equal(normalizeConfig({ enabled: 1 }).enabled, true);
+  });
+});
+
+describe("isSubagentOrigin", () => {
+  it("matches only the subagent session origin", () => {
+    assert.equal(isSubagentOrigin("subagent"), true);
+    assert.equal(isSubagentOrigin("side"), false);
+    assert.equal(isSubagentOrigin("rewind"), false);
+    assert.equal(isSubagentOrigin(undefined), false);
   });
 });
 

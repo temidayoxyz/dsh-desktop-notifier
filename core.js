@@ -7,7 +7,7 @@
  * spawns the platform notifier through ctx.subprocess.
  */
 
-export const DEFAULTS = { enabled: true, cooldownMs: 2000 };
+export const DEFAULTS = { enabled: true, cooldownMs: 2000, notifySubagentTurns: false };
 
 /** Upper bound for cooldownMs; larger values are clamped, not rejected. */
 export const MAX_COOLDOWN_MS = 60_000;
@@ -50,7 +50,18 @@ export function normalizeConfig(config) {
       cooldownMs = Math.min(MAX_COOLDOWN_MS, Math.max(0, Math.floor(value)));
     }
   }
-  return { enabled, cooldownMs };
+  const notifySubagentTurns =
+    config?.notifySubagentTurns === undefined ? DEFAULTS.notifySubagentTurns : Boolean(config.notifySubagentTurns);
+  return { enabled, cooldownMs, notifySubagentTurns };
+}
+
+/**
+ * True when a session header marks a subagent run (SessionOrigin
+ * "subagent", verified via cordis_inspect). Internal subagent turns are
+ * not user-facing completions, so they are skipped by default.
+ */
+export function isSubagentOrigin(origin) {
+  return origin === "subagent";
 }
 
 /** Build the toast title/body shown to the user, sanitized and bounded. */

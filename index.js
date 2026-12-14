@@ -1,4 +1,10 @@
-import { buildNotificationTexts, buildSpawnSpec, LastNotifyTracker, normalizeConfig } from "./core.js";
+import {
+  buildNotificationTexts,
+  buildSpawnSpec,
+  LastNotifyTracker,
+  isSubagentOrigin,
+  normalizeConfig,
+} from "./core.js";
 
 export const inject = ["subprocess", "sessions", "sessionTitle", "workingDirectory"];
 
@@ -45,13 +51,15 @@ export function apply(ctx, config) {
         if (agentId === undefined || agentId === null || agentId === "") return;
         const key = String(agentId);
         const turn = payload?.turn;
-        if (!tracker.check(key, turn, now, cfg.cooldownMs)) return;
         let session = null;
         try {
-          session = ctx.sessions?.get?.(agentId);
+          session = ctx.sessions?.get?.(agentId) ?? null;
         } catch {
           session = null;
         }
+        // Internal subagent turns are not user-facing completions.
+        if (!cfg.notifySubagentTurns && isSubagentOrigin(session?.header?.origin)) return;
+        if (!tracker.check(key, turn, now, cfg.cooldownMs)) return;
         let title;
         try {
           const snap = session ? ctx.sessionTitle?.get?.(session) : undefined;
@@ -72,5 +80,24 @@ export function apply(ctx, config) {
   } catch {
     return () => {};
   }
-  return typeof dispose === "function" ? dispose : () => {};
+  let disposeAgent;
+  try {
+    disposeAgent = ctx.on("agent/disposed", (payload) => {
+      try {
+        const id = payload?.agent?.id;
+        if (id !== undefined && id !== null && id !== "") tracker.forget(String(id));
+      } catch {}
+    });
+  } catch {
+    disposeAgent = undefined;
+  }
+  return () => {
+    try {
+      if (typeof dispose === "function") dispose();
+    } catch {}
+    try {
+      if (typeof disposeAgent === "function") disposeAgent();
+    } catch {}
+    tracker.clear();
+  };
 }
