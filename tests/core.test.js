@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  BODY_MAX_LENGTH,
   LastNotifyTracker,
+  TITLE_MAX_LENGTH,
+  appleScriptString,
   buildNotificationTexts,
   buildSpawnSpec,
   normalizeConfig,
+  sanitizeText,
+  windowsScript,
 } from "../core.js";
 
 describe("normalizeConfig", () => {
@@ -53,6 +58,61 @@ describe("buildNotificationTexts", () => {
       body: "A session completed a turn.",
     });
   });
+
+  it("does not double-prefix an existing DSH: title", () => {
+    assert.equal(buildNotificationTexts({ title: "DSH: Already" }).title, "DSH: Already");
+    assert.equal(buildNotificationTexts({ title: "dsh: lower" }).title, "dsh: lower");
+  });
+
+  it("bounds title and body length", () => {
+    const texts = buildNotificationTexts({ title: "x".repeat(500), cwd: "y".repeat(500) });
+    assert.ok([...texts.title].length <= TITLE_MAX_LENGTH + "DSH: ".length);
+    assert.ok([...texts.body].length <= BODY_MAX_LENGTH);
+  });
+
+  it("flattens newlines and control characters in title and cwd", () => {
+    const texts = buildNotificationTexts({ title: "line1\nline2\u0007", cwd: "C:\\a\nb" });
+    assert.equal(texts.title, "DSH: line1 line2");
+    assert.equal(texts.body, "Finished in C:\\a b");
+  });
+});
+
+describe("sanitizeText", () => {
+  it("handles nullish and non-string input", () => {
+    assert.equal(sanitizeText(null, 10), "");
+    assert.equal(sanitizeText(undefined, 10), "");
+    assert.equal(sanitizeText(42, 10), "42");
+  });
+
+  it("collapses whitespace and trims", () => {
+    assert.equal(sanitizeText("  a \t\n  b  ", 10), "a b");
+  });
+
+  it("truncates by code point without splitting surrogates", () => {
+    const out = sanitizeText("ab\u{1F600}cd", 3);
+    assert.equal(out, "ab\u{1F600}");
+    assert.equal([...out].length, 3);
+  });
+});
+
+describe("appleScriptString", () => {
+  it("escapes backslashes and quotes, keeps unicode literal", () => {
+    assert.equal(appleScriptString('a "b" \\ c'), '"a \\"b\\" \\\\ c"');
+    assert.equal(appleScriptString("café"), '"café"');
+  });
+
+  it("flattens control characters so the literal stays one line", () => {
+    assert.equal(appleScriptString("a\nb"), '"a b"');
+  });
+});
+
+describe("windowsScript", () => {
+  it("disposes the NotifyIcon in finally and reads text from env only", () => {
+    const script = windowsScript();
+    assert.match(script, /\} finally \{ if \(\$n\) \{ \$n\.Dispose\(\) \} \}/);
+    assert.match(script, /\$env:DSH_NOTIFY_TITLE/);
+    assert.match(script, /\$env:DSH_NOTIFY_TEXT/);
+  });
 });
 
 describe("buildSpawnSpec", () => {
@@ -81,6 +141,7 @@ describe("buildSpawnSpec", () => {
     assert.equal(spec.graceMs, 8000);
     assert.equal(spec.argv[0], "powershell.exe");
     assert.ok(spec.argv.includes("-EncodedCommand"));
+    assert.deepEqual(spec.argv.slice(1, 5), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden"]);
     const encoded = spec.argv[spec.argv.length - 1];
     const script = Buffer.from(encoded, "base64").toString("utf16le");
     assert.match(script, /DSH_NOTIFY_TITLE/);
@@ -97,6 +158,18 @@ describe("buildSpawnSpec", () => {
     assert.match(spec.argv[2], /^display notification /);
     assert.match(spec.argv[2], /with title "DSH: Hi"/);
     assert.equal(spec.graceMs, 4000);
+  });
+
+  it("darwin: quotes and backslashes in text are escaped, not JSON-encoded", () => {
+    const spec = buildSpawnSpec({
+      platform: "darwin",
+      title: 'DSH: say "hi" \\ now',
+      body: "Done",
+      cwd: "/w",
+      env: {},
+    });
+    assert.ok(spec.argv[2].includes('with title "DSH: say \\"hi\\" \\\\ now"'));
+    assert.ok(!spec.argv[2].includes("\\u"));
   });
 
   it("linux: notify-send argv", () => {

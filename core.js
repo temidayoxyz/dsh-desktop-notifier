@@ -15,6 +15,26 @@ export const MAX_COOLDOWN_MS = 60_000;
 export const DEFAULT_TITLE = "Turn complete";
 export const DEFAULT_BODY = "A session completed a turn.";
 
+/** Toast text bounds (balloon tips truncate/misrender beyond these). */
+export const TITLE_MAX_LENGTH = 120;
+export const BODY_MAX_LENGTH = 240;
+
+/**
+ * Make arbitrary session text safe for a one-line OS toast: control
+ * characters and newlines become spaces, whitespace is collapsed, and
+ * the result is truncated by code point (never splitting a surrogate
+ * pair) to `maxLength`.
+ */
+export function sanitizeText(value, maxLength) {
+  if (value === undefined || value === null) return "";
+  const collapsed = String(value)
+    .replace(/[\u0000-\u001F\u007F-\u009F]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!Number.isFinite(maxLength) || maxLength <= 0) return collapsed;
+  return [...collapsed].slice(0, maxLength).join("").trimEnd();
+}
+
 /**
  * Validate user config. Invalid cooldown values fall back to the default
  * rather than silently disabling the cooldown (the old `Number(x) || 0`
@@ -33,11 +53,41 @@ export function normalizeConfig(config) {
   return { enabled, cooldownMs };
 }
 
-/** Build the toast title/body shown to the user. */
+/** Build the toast title/body shown to the user, sanitized and bounded. */
 export function buildNotificationTexts({ title, cwd } = {}) {
-  const resolvedTitle = title ? String(title) : DEFAULT_TITLE;
-  const body = cwd ? `Finished in ${cwd}` : DEFAULT_BODY;
-  return { title: `DSH: ${resolvedTitle}`, body };
+  const rawTitle = sanitizeText(title, TITLE_MAX_LENGTH) || DEFAULT_TITLE;
+  const resolvedTitle = /^dsh:/i.test(rawTitle) ? rawTitle : `DSH: ${rawTitle}`;
+  const prefix = "Finished in ";
+  const cleanCwd = sanitizeText(cwd, BODY_MAX_LENGTH - prefix.length);
+  const body = cleanCwd ? `${prefix}${cleanCwd}` : DEFAULT_BODY;
+  return { title: resolvedTitle, body };
+}
+
+/**
+ * Quote a string as an AppleScript literal. JSON.stringify is not a
+ * substitute: it emits \uXXXX escapes AppleScript would show verbatim.
+ * Control characters are flattened first so the literal stays one line.
+ */
+export function appleScriptString(value) {
+  const clean = String(value ?? "").replace(/[\u0000-\u001F\u007F-\u009F]+/g, " ");
+  return `"${clean.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** PowerShell tray-balloon script; toast text arrives via env vars only. */
+export function windowsScript() {
+  return [
+    "try {",
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "Add-Type -AssemblyName System.Drawing",
+    "$n = New-Object System.Windows.Forms.NotifyIcon",
+    "$n.Icon = [System.Drawing.SystemIcons]::Information",
+    "$n.Visible = $true",
+    "$n.BalloonTipTitle = $env:DSH_NOTIFY_TITLE",
+    "$n.BalloonTipText = $env:DSH_NOTIFY_TEXT",
+    "$n.ShowBalloonTip(4000)",
+    "Start-Sleep -Seconds 5",
+    "} finally { if ($n) { $n.Dispose() } }",
+  ].join("\n");
 }
 
 /**
@@ -52,21 +102,9 @@ export function buildSpawnSpec({ platform, title, body, cwd, env = {} }) {
   // a handle exists. Collect with a small cap bounds memory; we never read it.
   const stdio = { stdin: "ignore", stdout: { maxBytes: 4096 }, stderr: { maxBytes: 4096 } };
   if (platform === "win32") {
-    const script = [
-      "Add-Type -AssemblyName System.Windows.Forms",
-      "Add-Type -AssemblyName System.Drawing",
-      "$n = New-Object System.Windows.Forms.NotifyIcon",
-      "$n.Icon = [System.Drawing.SystemIcons]::Information",
-      "$n.Visible = $true",
-      "$n.BalloonTipTitle = $env:DSH_NOTIFY_TITLE",
-      "$n.BalloonTipText = $env:DSH_NOTIFY_TEXT",
-      "$n.ShowBalloonTip(4000)",
-      "Start-Sleep -Seconds 5",
-      "$n.Dispose()",
-    ].join("; ");
-    const buf = Buffer.from(script, "utf16le");
+    const buf = Buffer.from(windowsScript(), "utf16le");
     return {
-      argv: ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", buf.toString("base64")],
+      argv: ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", buf.toString("base64")],
       cwd,
       env: { ...env, DSH_NOTIFY_TITLE: title, DSH_NOTIFY_TEXT: body },
       stdio,
@@ -74,7 +112,7 @@ export function buildSpawnSpec({ platform, title, body, cwd, env = {} }) {
     };
   }
   if (platform === "darwin") {
-    const appleScript = `display notification ${JSON.stringify(body)} with title ${JSON.stringify(title)}`;
+    const appleScript = `display notification ${appleScriptString(body)} with title ${appleScriptString(title)}`;
     return {
       argv: ["osascript", "-e", appleScript],
       cwd,
