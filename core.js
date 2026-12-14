@@ -141,6 +141,34 @@ export function buildSpawnSpec({ platform, title, body, cwd, env = {} }) {
   };
 }
 
+/**
+ * Rate-limited failure reporter. A missing/broken OS notifier must stay
+ * visible in the host log without spamming it on every turn.
+ */
+export class FailureWarner {
+  #intervalMs;
+  #warn;
+  #now;
+  #lastWarnedAt = null;
+
+  constructor({ intervalMs = 60_000, warn = (message) => console.warn(message), now = () => Date.now() } = {}) {
+    this.#intervalMs = Number.isFinite(intervalMs) && intervalMs >= 0 ? intervalMs : 60_000;
+    this.#warn = typeof warn === "function" ? warn : () => {};
+    this.#now = typeof now === "function" ? now : () => Date.now();
+  }
+
+  /** Returns true when the warning was emitted (not throttled). */
+  warnThrottled(message) {
+    const at = this.#now();
+    if (this.#lastWarnedAt !== null && at - this.#lastWarnedAt < this.#intervalMs) return false;
+    this.#lastWarnedAt = at;
+    try {
+      this.#warn(message);
+    } catch {}
+    return true;
+  }
+}
+
 function normalizeTurn(turn) {
   return typeof turn === "number" && Number.isFinite(turn) ? turn : null;
 }

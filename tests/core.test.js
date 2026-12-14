@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   BODY_MAX_LENGTH,
+  FailureWarner,
   LastNotifyTracker,
   TITLE_MAX_LENGTH,
   appleScriptString,
@@ -48,6 +49,28 @@ describe("normalizeConfig", () => {
   it("coerces enabled explicitly", () => {
     assert.equal(normalizeConfig({ enabled: 0 }).enabled, false);
     assert.equal(normalizeConfig({ enabled: 1 }).enabled, true);
+  });
+});
+
+describe("FailureWarner", () => {
+  it("emits once per interval and throttles repeats", () => {
+    const messages = [];
+    let now = 1_700_000_000_000;
+    const warner = new FailureWarner({ intervalMs: 60_000, warn: (m) => messages.push(m), now: () => now });
+    assert.equal(warner.warnThrottled("first"), true);
+    assert.equal(warner.warnThrottled("second"), false);
+    now += 60_000;
+    assert.equal(warner.warnThrottled("third"), true);
+    assert.deepEqual(messages, ["first", "third"]);
+  });
+
+  it("survives a throwing warn sink", () => {
+    const warner = new FailureWarner({
+      warn: () => {
+        throw new Error("sink broke");
+      },
+    });
+    assert.equal(warner.warnThrottled("x"), true);
   });
 });
 
