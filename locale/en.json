@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "Desktop turn notifier",
+    "title": "Deep Notifier",
     "description": "Shows an OS desktop toast when a session completes a turn, with same-turn dedup and a cooldown between notifications. Subagent turns are skipped by default."
-  }
+  },
+  "title": "Deep Notifier"
 }
